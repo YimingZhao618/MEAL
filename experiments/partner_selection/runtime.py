@@ -78,6 +78,7 @@ class PPOConfig:
     num_envs: int
     num_steps: int
     total_timesteps: int
+    cl_method: str | None = None
     num_eval_episodes: int = 2
     eval_every: int = 1
     lr: float = 1e-3
@@ -129,6 +130,7 @@ class Runtime:
             num_envs=settings.num_envs,
             num_steps=settings.num_steps,
             total_timesteps=settings.old_stage_updates * settings.num_envs * settings.num_steps,
+            cl_method=settings.method if settings.method != "ft" else None,
             num_eval_episodes=2,
             eval_every=settings.old_stage_updates,
             reward_shaping_horizon=settings.reward_shaping_horizon,
