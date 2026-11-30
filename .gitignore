@@ -19,6 +19,7 @@ runs/
 outputs/
 models/
 checkpoints/
+results/partner_selection*/
 experiments/results/data/
 *.dat
 .idea

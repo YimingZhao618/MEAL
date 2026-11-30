@@ -26,6 +26,8 @@ dependencies = [
     "flax",
     "gymnax",
     "jax",
+    "numpy",
+    "optax",
     "pyyaml",
     "tensorboard",
     "tensorboardX",
@@ -55,12 +57,15 @@ utils = [
     "tqdm",
 ]
 
+[project.scripts]
+partner-selection = "experiments.partner_selection.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/TTomilin/MEAL"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["meal*"]
+include = ["meal*", "experiments*"]
 
 [tool.setuptools]
 include-package-data = true

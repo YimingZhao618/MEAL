@@ -38,7 +38,8 @@ def train_ppo_ego_agent(
         config, env, train_rng,
         ego_policy, init_ego_params, n_ego_train_seeds,
         partner_population: AgentPopulation,
-        partner_params, env_id_idx=0, eval_partner=[], cl=None, cl_state=None
+        partner_params, env_id_idx=0, eval_partner=[], cl=None, cl_state=None,
+        partner_schedule=None, init_train_state=None, start_update_steps=0,
 ):
     '''
     Train PPO ego agent using the given partner checkpoints and initial ego parameters.
@@ -80,7 +81,7 @@ def train_ppo_ego_agent(
                               config.update_epochs)) / config.num_updates
             return config.lr * frac
 
-        def train(rng):
+        def train(rng, starting_state, schedule):
             if config.anneal_lr:
                 tx = optax.chain(
                     optax.clip_by_global_norm(config.max_grad_norm),
@@ -92,11 +93,11 @@ def train_ppo_ego_agent(
                     optax.adam(config.lr, eps=1e-5),
                 )
 
-            train_state = TrainState.create(
+            train_state = (TrainState.create(
                 apply_fn=ego_policy.network.apply,
                 params=init_ego_params,
                 tx=tx,
-            )
+            ) if starting_state is None else starting_state)
             #  Init ego and partner hstates
             init_ego_hstate = ego_policy.init_hstate(
                 config.num_controlled_actors)
@@ -136,8 +137,12 @@ def train_ppo_ego_agent(
 
                 # Conditionally resample partners based on prev_done["__all__"]
                 needs_resample = prev_done["__all__"]  # shape (NUM_ENVS,) bool
-                sampled_indices_all = partner_population.sample_agent_indices(
-                    config.num_controlled_actors, partner_rng)
+                if schedule is None:
+                    sampled_indices_all = partner_population.sample_agent_indices(
+                        config.num_controlled_actors, partner_rng)
+                else:
+                    # A scheduled update uses one frozen partner in every environment.
+                    sampled_indices_all = partner_indices
 
                 # Determine final indices based on whether resampling was needed for each env
                 updated_partner_indices = jnp.where(
@@ -381,7 +386,13 @@ def train_ppo_ego_agent(
                 reset_rngs = jax.random.split(reset_rng, config.num_envs)
                 init_obs, init_env_state = jax.vmap(env.reset, in_axes=(0,))(reset_rngs)
                 init_done = {k: jnp.zeros((config.num_envs), dtype=bool) for k in env.agents + ["__all__"]}
-                new_partner_indices = partner_population.sample_agent_indices(config.num_uncontrolled_actors, p_rng)
+                if schedule is None:
+                    new_partner_indices = partner_population.sample_agent_indices(
+                        config.num_uncontrolled_actors, p_rng)
+                else:
+                    selected = schedule[update_steps - start_update_steps]
+                    new_partner_indices = jnp.full(
+                        (config.num_uncontrolled_actors,), selected, dtype=jnp.int32)
 
                 # 1) rollout
                 runner_state = (train_state, init_env_state, init_obs, init_done,
@@ -486,11 +497,12 @@ def train_ppo_ego_agent(
                 # To eval or not to eval
                 to_eval = jnp.logical_or(
                     jnp.equal(jnp.mod(update_steps - 1, eval_every), 0),
-                    jnp.equal(update_steps, config.num_updates),
+                    jnp.equal(update_steps, start_update_steps + config.num_updates),
                 )
 
                 # Only store a checkpoint at the very end when num_ckpts == 1
-                to_store_ckpt = jnp.equal(update_steps, config.num_updates)
+                to_store_ckpt = jnp.equal(
+                    update_steps, start_update_steps + config.num_updates)
 
                 def do_eval(args):
                     rng, prev_eval_last_info, prev_eval_infos = args
@@ -638,7 +650,7 @@ def train_ppo_ego_agent(
                 eval_infos.append((idx, eval_info))
 
             # initial runner state for scanning
-            update_steps = 0
+            update_steps = start_update_steps
             rng_train, partner_rng = jax.random.split(rng_train)
 
             if is_memory_method:
@@ -656,6 +668,7 @@ def train_ppo_ego_agent(
             (final_runner_state, checkpoint_array, final_ckpt_idx, eval_eps_last_infos, eval_infos) = state_with_ckpt
             out = {
                 "final_params": final_runner_state[0].params,
+                "final_train_state": final_runner_state[0],
                 "metrics": metrics,  # shape (NUM_UPDATES, ...)
                 "checkpoints": checkpoint_array,
             }
@@ -671,10 +684,12 @@ def train_ppo_ego_agent(
     rngs = jax.random.split(train_rng, n_ego_train_seeds)
     if n_ego_train_seeds == 1:
         train_fn = jax.jit(make_ppo_train(config))
-        out = train_fn(rngs[0])
+        out = train_fn(rngs[0], init_train_state, partner_schedule)
     else:
-        train_fn = jax.jit(jax.vmap(make_ppo_train(config)))
-        out = train_fn(rngs)
+        if init_train_state is not None or partner_schedule is not None:
+            raise ValueError("Scheduled or resumed training requires one ego seed per call")
+        train_fn = jax.jit(jax.vmap(make_ppo_train(config), in_axes=(0, None, None)))
+        out = train_fn(rngs, None, None)
     return out
 
 
