@@ -22,6 +22,7 @@ class TrainConfig:
     entity: str = ""
     checkpoint_path: str = "checkpoints"
     checkpoint_freq: int = 50  # Checkpoint every N updates
+    progress_every_updates: int = 20  # Console ETA and GPU memory report interval
 
     # MEAL
     # Pregenerated MEAL layouts that we are interested in.
@@ -73,6 +74,8 @@ class TrainConfig:
     log_train_out: bool = True
 
     def __post_init__(self):
+        if self.progress_every_updates <= 0:
+            raise ValueError("progress_every_updates must be positive")
         ### MEAL ###
 
         if self.layout_difficulty == "medium":

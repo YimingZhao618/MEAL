@@ -35,6 +35,8 @@ Online EWC 的参数重要性在本工程中沿着**当前冻结队友实际行�
 
 1. 使用独立的 Python **3.10 或更新版本**环境安装当前工程的依赖：`python -m pip install -e .`。不要混用以前运行 MACPro 的 Python 3.7 环境。MEAL 的 JAX 加速安装按服务器环境另行处理。
 2. 每张布局当前自带 **3 个 BRDiv 学习队友**。一个候选池若设 3 位旧队友、4 位候选、2 位评测队友，至少需要 9 份不同的冻结策略。可用作者的生成入口 `python -m experiments.partner_adaptation.partner_generation.run` 另训练同架构、不同种子的队友库，然后筛查它们是否能正常合作。仓库的旧 `scripts/run_teammate_generation.sh` 指向已改名的模块；以这里给出的 Python 模块入口为准。
+
+   队友生成器现在默认每 **20 次 PPO 更新**打印一次进度，报告已完成比例、已用小时、预计剩余小时和当前 GPU 显存占用，并将相同数据写入本次运行目录的 `progress.jsonl`。第一次报告在第 1 次更新完成后；从第二次报告起，剩余时间才根据实际更新速度估算。可用 `--progress-every-updates 10` 调整间隔。若输出经过 `tee`，建议用 `python -u -m experiments.partner_adaptation.partner_generation.run ...` 保持普通打印及时显示。显存数来自 `nvidia-smi`，是该物理 GPU 的总占用，可能包括其他进程。**修改只对新启动的训练有效，当前正在运行的进程不会加载新代码。**
 3. 把选定的权重与每次生成的 `config.pckl` 一起保存，建立冻结队友清单。不要把评测队友放进候选池；不要用结果倒过来挑出特别有利的一池。
 4. 先固定旧能力最多允许下降多少、相对均匀组至少提高多少。把这些数写入单独的阈值 JSON，正式结果出来后不再调整。
 

@@ -7,6 +7,7 @@ python teammate_generation/run.py algorithm=brdiv/lbf task=lbf label=test_brdiv 
 Limitations: does not support recurrent actors.
 '''
 import logging
+import os
 import time
 from functools import partial
 from typing import NamedTuple
@@ -24,6 +25,7 @@ from experiments.partner_adaptation.partner_agents.agent_interface import ActorW
 from experiments.partner_adaptation.partner_agents.population_interface import AgentPopulation
 from experiments.partner_adaptation.partner_generation.run_episodes import run_episodes
 from experiments.partner_adaptation.partner_generation.save_load_utils import save_train_run
+from experiments.partner_adaptation.partner_generation.progress import ProgressReporter
 from experiments.partner_adaptation.partner_generation.utils import get_metric_names
 from experiments.partner_adaptation.partner_generation.utils import unbatchify, _create_minibatches
 
@@ -77,7 +79,8 @@ def gather_params(partner_params_pytree, idx_vec):
     return jax.tree.map(gather_leaf, partner_params_pytree)
 
 
-def train_brdiv_partners(train_rng, env, config, conf_policy, br_policy):
+def train_brdiv_partners(train_rng, env, config, conf_policy, br_policy,
+                         progress_callback=None):
     num_agents = env.num_agents
     assert num_agents == 2, "This code assumes the environment has exactly 2 agents."
 
@@ -656,6 +659,8 @@ def train_brdiv_partners(train_rng, env, config, conf_policy, br_policy):
                     update_runner_state, None)
 
                 train_state_conf, train_state_br, last_env_state, last_obs, last_done, last_conf_h, last_br_h, rng, update_steps = new_runner_state
+                if progress_callback is not None:
+                    jax.debug.callback(progress_callback, update_steps, ordered=True)
 
                 # Decide if we store a checkpoint
                 # update steps is 1-indexed because it was incremented at the end of the update step
@@ -799,6 +804,12 @@ def run_brdiv(config):
     env = LogWrapper(env)
     print("Starting BRDiv training...")
     start = time.time()
+    progress = ProgressReporter(
+        config.num_updates, config.progress_every_updates,
+        os.path.join(config.save_dir, "progress.jsonl") if config.save_dir else None,
+    )
+    print(f"Progress every {config.progress_every_updates} updates; "
+          "ETA uses the speed between reports after the first update.", flush=True)
 
     # Generate multiple random seeds from the base seed
     rng = jax.random.PRNGKey(config.seed)
@@ -819,17 +830,19 @@ def run_brdiv(config):
 
     # Create a vmapped version of train_brdiv_partners
     with jax.disable_jit(False):
-        print("Starting trainnig ...")
+        print("Starting training ...", flush=True)
         vmapped_train_fn = jax.jit(
             jax.vmap(
                 partial(train_brdiv_partners, env=env, config=config,
-                        conf_policy=conf_policy, br_policy=br_policy)
+                        conf_policy=conf_policy, br_policy=br_policy,
+                        progress_callback=progress)
             )
         )
-        out = vmapped_train_fn(rngs)
+        out = jax.block_until_ready(vmapped_train_fn(rngs))
+        jax.effects_barrier()
 
     end = time.time()
-    print(f"BRDiv training complete in {end - start} seconds")
+    print(f"BRDiv training complete in {(end - start) / 3600:.2f} h", flush=True)
 
     print("Getting metric names ... ")
     metric_names = get_metric_names(config.env_name)
