@@ -60,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     suite.add_argument("--reward-shaping-horizon", type=float, default=2.5e7)
     suite.add_argument("--cost-aware-selectors", action="store_true")
     suite.add_argument("--micro-probe-updates", type=int, default=0)
+    suite.add_argument("--progress-every-updates", type=int, default=10)
 
     sequence = sub.add_parser("sequence", help="Continue selection over multiple disjoint pools")
     sequence.add_argument("--bank", required=True)
@@ -144,6 +145,7 @@ def main(argv: list[str] | None = None) -> None:
             reward_shaping_horizon=args.reward_shaping_horizon,
             cost_aware_selectors=getattr(args, "cost_aware_selectors", False),
             micro_probe_updates=getattr(args, "micro_probe_updates", 0),
+            progress_every_updates=getattr(args, "progress_every_updates", 10),
         )
         history = args.history.split(",") if args.history else list(bank.old)
         if args.command == "suite":

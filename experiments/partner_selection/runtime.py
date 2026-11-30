@@ -34,6 +34,7 @@ from meal.wrappers.logging import LogWrapper
 
 from .bank import Bank, load_policy_tree
 from .planning import Branch, diagnostic_branches, exposure_counts, update_schedule
+from .progress import SuiteProgress
 
 
 @dataclass(frozen=True)
@@ -53,10 +54,12 @@ class Settings:
     reward_shaping_horizon: float = 2.5e7
     cost_aware_selectors: bool = False
     micro_probe_updates: int = 0
+    progress_every_updates: int = 10
 
     def validate(self) -> None:
         for name in ("num_envs", "num_steps", "old_stage_updates", "budget_updates",
-                     "block_updates", "eval_episodes", "probe_episodes"):
+                     "block_updates", "eval_episodes", "probe_episodes",
+                     "progress_every_updates"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
         if self.method not in ("ft", "ewc", "er_ace"):
@@ -209,6 +212,7 @@ class Runtime:
         self, names: list[str], schedule: list[int], train_state: Any,
         cl_state: Any, start_update: int, rng_seed: int,
         close_stage: bool = True, stage_id: int = 0,
+        progress: SuiteProgress | None = None, progress_label: str | None = None,
     ):
         if len(schedule) == 0 or min(schedule) < 0 or max(schedule) >= len(names):
             raise ValueError("Schedule refers to a missing partner")
@@ -233,6 +237,9 @@ class Runtime:
             partner_schedule=jnp.asarray(schedule, dtype=jnp.int32),
             init_train_state=train_state,
             start_update_steps=start_update,
+            progress_callback=(progress.stage_callback(
+                progress_label or f"stage_{stage_id}", len(schedule))
+                if progress is not None else None),
         )
         next_state = out["final_train_state"]
         if self.settings.method == "er_ace":
@@ -351,16 +358,37 @@ def run_suite(
         "history": history, "seed": seed, "experiment_id": experiment_id,
     })
     runtime = Runtime(bank, settings, seed)
+    total_updates = (len(history) * settings.old_stage_updates
+                     + len(branches) * settings.budget_updates
+                     + len(candidates) * settings.micro_probe_updates
+                     + len(branches) * settings.future_updates)
+    if settings.cost_aware_selectors:
+        probe_updates = math.ceil(len(candidates) * settings.probe_episodes / settings.num_envs)
+        for count in (1, 2):
+            divisor = count * settings.block_updates
+            usable = settings.budget_updates - probe_updates
+            total_updates += 2 * (usable - usable % divisor)
+    if settings.dynamic_refresh_updates:
+        total_updates += settings.budget_updates
+    progress = SuiteProgress(
+        total_updates, settings.num_envs, settings.num_steps,
+        settings.progress_every_updates, folder / "progress.jsonl")
+    print(f"[Suite] 启动：旧队友 {len(history)} 位，主对照 {len(branches)} 条，"
+          f"计划训练 {total_updates} 次更新；进度写入 {folder / 'progress.jsonl'}",
+          flush=True)
     with wandb.init(project="partner_selection", mode="disabled"):
         state, cl_state = None, runtime.initial_cl_state
         global_update = 0
         history_metrics = []
         for index, name in enumerate(history):
+            print(f"[Suite] 旧经历 {index + 1}/{len(history)}：与 {name} 训练",
+                  flush=True)
             schedule = [index] * settings.old_stage_updates
             state, cl_state, train_metrics = runtime.train_stage(
                 history, schedule, state, cl_state, global_update,
                 rng_seed=seed * 100000 + index * 1000 + 11,
                 stage_id=index,
+                progress=progress, progress_label=f"旧经历 {index + 1}/{len(history)} {name}",
             )
             global_update += len(schedule)
             history_metrics.append({"partner": name, "training": train_metrics})
@@ -373,12 +401,15 @@ def run_suite(
         micro_probe = {}
         if settings.micro_probe_updates:
             for candidate_index, name in enumerate(candidates):
+                print(f"[Suite] 短训探测 {candidate_index + 1}/{len(candidates)}：{name}",
+                      flush=True)
                 trial_state, _, _ = runtime.train_stage(
                     candidates, [candidate_index] * settings.micro_probe_updates,
                     state, cl_state, global_update,
                     rng_seed=seed * 100000 + 751,
                     close_stage=False,
                     stage_id=len(history),
+                    progress=progress, progress_label=f"短训探测 {name}",
                 )
                 micro_probe[name] = runtime.evaluate(
                     trial_state.params, list(bank.old) + list(bank.evaluation),
@@ -392,7 +423,9 @@ def run_suite(
             "history_training": history_metrics,
         })
 
-        for branch in branches:
+        for branch_index, branch in enumerate(branches, start=1):
+            print(f"[Suite] 主对照 {branch_index}/{len(branches)}：{branch.name}",
+                  flush=True)
             schedule = schedules[branch.name]
             # State is immutable and shared. Chunks preserve optimizer state.
             final_state, branch_cl_state = state, cl_state
@@ -406,6 +439,9 @@ def run_suite(
                     global_update + offset, seed * 100000 + 801 + offset,
                     close_stage=(offset + len(chunk) == len(schedule)),
                     stage_id=len(history),
+                    progress=progress,
+                    progress_label=(f"主对照 {branch_index}/{len(branches)} "
+                                    f"{branch.name} [{offset + 1}-{offset + len(chunk)}]"),
                 )
                 training_values.extend(part_metrics["mean_episode_return_by_update"])
                 if settings.eval_interval_updates:
@@ -456,6 +492,8 @@ def run_suite(
                     final_state, branch_cl_state, global_update + len(schedule),
                     rng_seed=seed * 100000 + 1001,
                     stage_id=len(history) + 1,
+                    progress=progress,
+                    progress_label=f"后续队友 {branch.name} {future_name}",
                 )
                 payload["future"] = {
                     "partner": future_name,
@@ -468,6 +506,8 @@ def run_suite(
                     "training": future_metrics,
                 }
             _write_json(folder / f"{branch.name}.json", payload)
+            print(f"[Suite] 已完成主对照 {branch_index}/{len(branches)}：{branch.name}",
+                  flush=True)
         if settings.cost_aware_selectors:
             probe_updates = math.ceil(len(candidates) * settings.probe_episodes / settings.num_envs)
             for field in ("mean_return", "variance_return"):
@@ -485,7 +525,8 @@ def run_suite(
                     selected_state, _, selected_metrics = runtime.train_stage(
                         candidates, schedule, state, cl_state, global_update,
                         rng_seed=seed * 100000 + 801,
-                        stage_id=len(history))
+                        stage_id=len(history), progress=progress,
+                        progress_label=f"探测计成本 {field} top{count}")
                     label = f"cost_aware_{field}_top{count}"
                     _write_json(folder / f"{label}.json", {
                         "schema": 1, "layout": bank.layout, "pool": pool_name,
@@ -531,6 +572,8 @@ def run_suite(
                     global_update + offset, seed * 100000 + 1301 + offset,
                     close_stage=(offset + refresh == settings.budget_updates),
                     stage_id=len(history),
+                    progress=progress,
+                    progress_label=f"动态选择 [{offset + 1}-{offset + refresh}]",
                 )
                 dynamic_training.extend(metrics["mean_episode_return_by_update"])
             dynamic_after = runtime.evaluate(
@@ -550,6 +593,7 @@ def run_suite(
                 "dynamic_probes": dynamic_probes,
                 "training": {"mean_episode_return_by_update": dynamic_training},
             })
+    print(f"[Suite] 完成；结果保存在 {folder}", flush=True)
     return folder
 
 

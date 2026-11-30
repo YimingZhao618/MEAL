@@ -40,6 +40,7 @@ def train_ppo_ego_agent(
         partner_population: AgentPopulation,
         partner_params, env_id_idx=0, eval_partner=[], cl=None, cl_state=None,
         partner_schedule=None, init_train_state=None, start_update_steps=0,
+        progress_callback=None,
 ):
     '''
     Train PPO ego agent using the given partner checkpoints and initial ego parameters.
@@ -493,6 +494,10 @@ def train_ppo_ego_agent(
                     (train_state, rng, update_steps, cl_carry) = new_update_state
                 else:
                     (train_state, rng, update_steps) = new_update_state
+
+                if progress_callback is not None:
+                    local_update = update_steps - start_update_steps
+                    jax.debug.callback(progress_callback, local_update, ordered=True)
 
                 # To eval or not to eval
                 to_eval = jnp.logical_or(
