@@ -30,6 +30,15 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--budget-updates", type=int, default=16)
     plan.add_argument("--block-updates", type=int, default=1)
 
+    screen = sub.add_parser("screen-bank", help="Train one response per partner and cross-evaluate")
+    screen.add_argument("--bank", required=True)
+    screen.add_argument("--seed", type=int, required=True)
+    screen.add_argument("--train-updates", type=int, default=80)
+    screen.add_argument("--num-envs", type=int, default=32)
+    screen.add_argument("--num-steps", type=int, default=400)
+    screen.add_argument("--eval-episodes", type=int, default=32)
+    screen.add_argument("--out", default="results/partner_screening")
+
     suite = sub.add_parser("suite", help="Train history then run all diagnostic branches")
     suite.add_argument("--bank", required=True)
     suite.add_argument("--pool", required=True)
@@ -109,6 +118,15 @@ def main(argv: list[str] | None = None) -> None:
             schedule = update_schedule(branch, candidates, args.budget_updates,
                                        args.block_updates)
             print(f"{branch.name:30s} {exposure_counts(schedule, candidates)}")
+        return
+    if args.command == "screen-bank":
+        from .screening import run_screening
+        names = list(bank.old)
+        for pool in bank.candidate_pools.values():
+            names.extend(pool)
+        # Keep E genuinely held out while screening the training pool.
+        run_screening(bank, names, args.train_updates, args.num_envs,
+                      args.num_steps, args.eval_episodes, args.seed, args.out)
         return
     if args.command in ("suite", "sequence"):
         from .runtime import Settings, run_sequence, run_suite

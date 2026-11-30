@@ -97,6 +97,25 @@ python -m experiments.partner_selection.cli analyse-sequence \
 
 先以较短预算跑通一池的 11 条分支，检查：所有分支初始网络与优化器状态相同；每条总训练更新步相同；单选／双选／均匀组的实际队友暴露次数符合安排；旧队友 A/B/C 的训练前成绩一致；评测池 E 始终未进入训练。以上通过后，再固定正式预算、候选池和重复种子。
 
+在正式分支之前，可运行 `screen-bank` 检查队友池。它从**同一随机本方初始权重**出发，分别与 A/B/C 和四位候选训练相同更新次数，再把每份训练后的本方策略与这七位队友逐一测试，形成回报矩阵。E 评测队友不会参与筛查。每完成一位就保存 `screening.json` 和该位本方策略，并在控制台报告已用小时及剩余小时；中断后用同一命令可以跳过已完成的回应。**矩阵用于识别明显无效或重复的训练队友，不自动宣称有七种不同打法；筛查后的本方权重不得进入正式实验。**
+
+先用很短的运行检查入口，再根据本方能否学会配合标定筛查预算：
+
+```bash
+python -m experiments.partner_selection.cli screen-bank \
+  --bank configs/partner_bank_draft.json --seed 0 \
+  --train-updates 1 --num-envs 8 --num-steps 50 --eval-episodes 2 \
+  --out results/partner_screening_smoke
+
+python -m experiments.partner_selection.cli screen-bank \
+  --bank configs/partner_bank_draft.json --seed 0 \
+  --train-updates 80 --num-envs 32 --num-steps 400 --eval-episodes 32 \
+  --out results/partner_screening
+```
+
+`train-updates=80` 是预实验起点，每位本方回应策略约用 102.4 万环境步；若匹配队友的回报仍无可辨识提升，须对所有队友统一增加预算。不能根据正式单选结果倒过来调筛查标准。
+读矩阵时，行是本方与哪位队友训练，列是最终与哪位队友测试。只有匹配队友能得分、交叉配对又有可重复差别，才说明这些队友可能要求不同的本方回应。单个种子只能用于试运行，判断区分度还需换种子重复；`screen-bank` 不用 E 评测队友的数据。
+
 已有短测脚本：`bash scripts/partner_selection_smoke.sh configs/partner_bank.json pool0`。它仍会触发 JAX 编译和 11 条极短训练，只用于检查端到端运行，不用于论文结果。
 
 纯代码检查可先运行：
