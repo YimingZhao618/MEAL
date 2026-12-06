@@ -7,6 +7,7 @@ import unittest
 
 from experiments.partner_selection.analysis import (
     analyse_suite, analyse_results, analyse_sequences, _rank_correlation,
+    summarize_old_partner_retention,
 )
 from experiments.partner_selection.bank import load_bank, make_bank
 from experiments.partner_selection.planning import diagnostic_branches, exposure_counts, update_schedule
@@ -88,6 +89,24 @@ def record(branch, partners, e_score, old_scores, probe):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_retention_tracks_first_warning_and_terminal_recovery_per_partner(self):
+        def scores(a, b, c):
+            return {name: {"mean_soups": score} for name, score in zip("ABC", (a, b, c))}
+
+        report = summarize_old_partner_retention(
+            scores(6, 6, 6), [{"at_update": 800, "evaluation": scores(5.5, 6, 6)},
+                              {"at_update": 1600, "evaluation": scores(5, 6, 6.5)}],
+            scores(5.75, 5, 6.5), list("ABC"), 3904,
+        )["old_partners"]
+        self.assertEqual(report["A"]["first_warning_update"], 800)
+        self.assertEqual(report["A"]["first_substantial_drop_update"], 1600)
+        self.assertEqual(report["A"]["recovery_since_first_warning"], 0.25)
+        self.assertFalse(report["A"]["substantial_drop_at_end"])
+        self.assertEqual(report["B"]["first_warning_update"], 3904)
+        self.assertTrue(report["B"]["substantial_drop_at_end"])
+        self.assertIsNone(report["C"]["first_warning_update"])
+        self.assertEqual(report["C"]["final_drop_from_baseline"], -0.5)
+
     def test_rank_correlation_handles_ties(self):
         self.assertAlmostEqual(_rank_correlation([1, 1, 3], [1, 1, 3]), 1.0)
 

@@ -34,6 +34,19 @@ log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
 
+def make_ego_optimizer(config):
+    if config.anneal_lr:
+        def learning_rate(count):
+            updates = count // (config.num_minibatches * config.update_epochs)
+            return config.lr * (1.0 - updates / config.num_updates)
+    else:
+        learning_rate = config.lr
+    return optax.chain(
+        optax.clip_by_global_norm(config.max_grad_norm),
+        optax.adam(learning_rate=learning_rate, eps=1e-5),
+    )
+
+
 def train_ppo_ego_agent(
         config, env, train_rng,
         ego_policy, init_ego_params, n_ego_train_seeds,
@@ -76,28 +89,11 @@ def train_ppo_ego_agent(
         is_memory_method = (cl is not None and cl_state is not None and
                             isinstance(cl_state, AGEMMemory))
 
-        def linear_schedule(count):
-            frac = 1.0 - \
-                   (count // (config.num_minibatches *
-                              config.update_epochs)) / config.num_updates
-            return config.lr * frac
-
         def train(rng, starting_state, schedule):
-            if config.anneal_lr:
-                tx = optax.chain(
-                    optax.clip_by_global_norm(config.max_grad_norm),
-                    optax.adam(learning_rate=linear_schedule, eps=1e-5),
-                )
-            else:
-                tx = optax.chain(
-                    optax.clip_by_global_norm(config.max_grad_norm),
-                    optax.adam(config.lr, eps=1e-5),
-                )
-
             train_state = (TrainState.create(
                 apply_fn=ego_policy.network.apply,
                 params=init_ego_params,
-                tx=tx,
+                tx=make_ego_optimizer(config),
             ) if starting_state is None else starting_state)
             #  Init ego and partner hstates
             init_ego_hstate = ego_policy.init_hstate(

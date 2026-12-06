@@ -7,6 +7,37 @@ import random
 from statistics import mean
 
 
+def summarize_old_partner_retention(before: dict, curve: list[dict], after: dict,
+                                    old: list[str], final_update: int) -> dict:
+    warning_drop, substantial_drop = 0.5, 1.0
+    evaluations = {point["at_update"]: point["evaluation"] for point in curve}
+    evaluations[final_update] = after
+    partners = {}
+    for name in old:
+        baseline = before[name]["mean_soups"]
+        checkpoints = []
+        for update, evaluation in sorted(evaluations.items()):
+            score = evaluation[name]["mean_soups"]
+            checkpoints.append({"at_update": update, "mean_soups": score,
+                                "drop_from_baseline": baseline - score})
+        first_warning = next((p for p in checkpoints if p["drop_from_baseline"] >= warning_drop), None)
+        first_substantial = next((p for p in checkpoints
+                                  if p["drop_from_baseline"] >= substantial_drop), None)
+        final = checkpoints[-1]
+        partners[name] = {
+            "baseline_mean_soups": baseline,
+            "checkpoints": checkpoints,
+            "first_warning_update": first_warning["at_update"] if first_warning else None,
+            "first_substantial_drop_update": first_substantial["at_update"] if first_substantial else None,
+            "final_drop_from_baseline": final["drop_from_baseline"],
+            "substantial_drop_at_end": final["drop_from_baseline"] >= substantial_drop,
+            "recovery_since_first_warning": (
+                final["mean_soups"] - first_warning["mean_soups"] if first_warning else None),
+        }
+    return {"unit": "soups_per_episode", "warning_drop": warning_drop,
+            "substantial_drop": substantial_drop, "old_partners": partners}
+
+
 def _ranks(values: list[float]) -> list[float]:
     ordered = sorted(range(len(values)), key=lambda i: values[i])
     result = [0.0] * len(values)

@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import wandb
+from flax.training.train_state import TrainState
 
 from experiments.continual.agem import init_agem_memory
 from experiments.continual.er_ace import ERACE
@@ -26,12 +27,13 @@ from experiments.partner_adaptation.partner_agents.agent_interface import (
 )
 from experiments.partner_adaptation.partner_agents.population_interface import AgentPopulation
 from experiments.partner_adaptation.partner_generation.run_episodes import run_episodes
-from experiments.partner_adaptation.train_ego import train_ppo_ego_agent
+from experiments.partner_adaptation.train_ego import make_ego_optimizer, train_ppo_ego_agent
 from experiments.utils import init_cl_state
 from meal import make_env
 from meal.env.overcooked.layouts.presets import overcooked_layouts
 from meal.wrappers.logging import LogWrapper
 
+from .analysis import summarize_old_partner_retention
 from .bank import Bank, load_policy_tree
 from .planning import Branch, diagnostic_branches, exposure_counts, update_schedule
 from .progress import SuiteProgress
@@ -314,22 +316,74 @@ def _save_snapshot(path: Path, train_state, cl_state, global_update: int, metada
         "global_update": global_update,
         "metadata": metadata,
     }
-    with path.open("wb") as handle:
+    temporary = path.with_suffix(".pkl.tmp")
+    with temporary.open("wb") as handle:
         pickle.dump(state, handle)
+    temporary.replace(path)
+
+
+def _restore_history(runtime: Runtime, history: list[str], checkpoint: Path):
+    source_run = json.loads(checkpoint.with_name("run_config.json").read_text(encoding="utf-8"))
+    settings = runtime.settings
+    source_settings = source_run["settings"]
+    for name in ("num_envs", "num_steps", "old_stage_updates", "method", "reg_coef",
+                 "reward_shaping_horizon"):
+        if source_settings.get(name) != getattr(settings, name):
+            raise ValueError(f"History checkpoint used a different {name}")
+    if source_run["seed"] != runtime.seed or source_run["history"] != history:
+        raise ValueError("History checkpoint used a different seed or old partner order")
+
+    source_bank = Path(source_run["bank"])
+    source_manifest_bytes = source_bank.read_bytes()
+    if hashlib.sha256(source_manifest_bytes).hexdigest() != source_run["bank_sha256"]:
+        raise ValueError("The original partner manifest changed; restore the original file")
+    manifest = json.loads(source_manifest_bytes)
+    if manifest["layout"] != runtime.bank.layout:
+        raise ValueError("History checkpoint is from a different layout")
+    for name in history:
+        source_policy = (source_bank.parent / manifest["partners"][name]).resolve()
+        current_policy = runtime.bank.resolve(name).resolve()
+        if source_policy != current_policy and (
+            source_policy.read_bytes() != current_policy.read_bytes()
+            or (source_policy.parent / "config.pckl").read_bytes()
+            != (current_policy.parent / "config.pckl").read_bytes()
+        ):
+            raise ValueError(f"History checkpoint used a different policy for {name}")
+
+    with checkpoint.open("rb") as handle:
+        snapshot = pickle.load(handle)
+    metadata = snapshot["metadata"]
+    if (metadata["history"] != history or metadata["seed"] != runtime.seed
+            or metadata["method"] != settings.method or metadata.get("candidate_updates", 0)
+            or snapshot["global_update"] != len(history) * settings.old_stage_updates):
+        raise ValueError("Expected a checkpoint immediately after the specified old partner history")
+    state = TrainState(
+        step=jnp.asarray(snapshot["step"]),
+        apply_fn=runtime.ego_policy.network.apply,
+        params=jax.device_put(snapshot["params"]),
+        tx=make_ego_optimizer(runtime.cfg),
+        opt_state=jax.device_put(snapshot["opt_state"]),
+    )
+    return state, jax.device_put(snapshot["cl_state"]), snapshot["global_update"]
 
 
 def run_suite(
     bank: Bank, pool_name: str, history: list[str], settings: Settings,
-    seed: int, output_dir: str | Path,
+    seed: int, output_dir: str | Path, *, uniform_only: bool = False,
+    history_checkpoint: Path | None = None,
 ) -> Path:
-    """Run the full 11-branch diagnostic from one post-history state."""
+    """Run the diagnostic or its uniform branch from one post-history state."""
     settings.validate()
     if pool_name not in bank.candidate_pools:
         raise ValueError(f"Unknown pool {pool_name}")
     if set(history) != set(bank.old) or len(history) != len(bank.old):
         raise ValueError("History must be a permutation of the bank's old partners")
     candidates = list(bank.candidate_pools[pool_name])
-    branches = diagnostic_branches(candidates)
+    if uniform_only and (settings.future_updates or settings.micro_probe_updates
+                         or settings.dynamic_refresh_updates or settings.cost_aware_selectors):
+        raise ValueError("--uniform-only runs one candidate stage without selection or future stages")
+    branches = ([Branch("uniform", tuple(candidates))] if uniform_only
+                else diagnostic_branches(candidates))
     schedules = {
         branch.name: update_schedule(
             branch, candidates, settings.budget_updates,
@@ -349,18 +403,29 @@ def run_suite(
         if settings.budget_updates - probe_updates < 2 * settings.block_updates:
             raise ValueError("Probe cost leaves too little training budget for two-partner selection")
     experiment_id = _run_tag(bank, settings)
+    if uniform_only:
+        experiment_id += "_uniform"
     folder = Path(output_dir).resolve() / (
         f"{bank.layout}_{pool_name}_{'-'.join(history)}_{settings.method}_seed{seed}_"
         f"{experiment_id}")
-    folder.mkdir(parents=True, exist_ok=True)
+    runtime = Runtime(bank, settings, seed)
+    if history_checkpoint is not None:
+        history_checkpoint = history_checkpoint.resolve()
+        state, cl_state, global_update = _restore_history(runtime, history, history_checkpoint)
+    else:
+        state, cl_state, global_update = None, runtime.initial_cl_state, 0
+    snapshot_metadata = {"history": history, "seed": seed, "method": settings.method,
+                         "bank": str(bank.manifest_path)}
     _write_json(folder / "run_config.json", {
         "bank": str(bank.manifest_path), "bank_sha256":
         hashlib.sha256(bank.manifest_path.read_bytes()).hexdigest(),
         "settings": asdict(settings), "pool": pool_name,
         "history": history, "seed": seed, "experiment_id": experiment_id,
+        "uniform_only": uniform_only,
+        "history_checkpoint": str(history_checkpoint) if history_checkpoint else None,
     })
-    runtime = Runtime(bank, settings, seed)
-    total_updates = (len(history) * settings.old_stage_updates
+    pending_history = [] if history_checkpoint else history
+    total_updates = (len(pending_history) * settings.old_stage_updates
                      + len(branches) * settings.budget_updates
                      + len(candidates) * settings.micro_probe_updates
                      + len(branches) * settings.future_updates)
@@ -375,14 +440,14 @@ def run_suite(
     progress = SuiteProgress(
         total_updates, settings.num_envs, settings.num_steps,
         settings.progress_every_updates, folder / "progress.jsonl")
-    print(f"[Suite] 启动：旧队友 {len(history)} 位，主对照 {len(branches)} 条，"
+    print(f"[Suite] 启动：旧队友待训练 {len(pending_history)} 位，主对照 {len(branches)} 条，"
           f"计划训练 {total_updates} 次更新；进度写入 {folder / 'progress.jsonl'}",
           flush=True)
     with wandb.init(project="partner_selection", mode="disabled"):
-        state, cl_state = None, runtime.initial_cl_state
-        global_update = 0
         history_metrics = []
-        for index, name in enumerate(history):
+        if history_checkpoint:
+            print(f"[Suite] 已恢复旧经历检查点：{history_checkpoint}", flush=True)
+        for index, name in enumerate(pending_history):
             print(f"[Suite] 旧经历 {index + 1}/{len(history)}：与 {name} 训练",
                   flush=True)
             schedule = [index] * settings.old_stage_updates
@@ -397,9 +462,8 @@ def run_suite(
         before = runtime.evaluate(
             state.params, list(bank.old) + list(bank.evaluation),
             settings.eval_episodes, seed=seed * 100000 + 601)
-        probe = runtime.evaluate(
-            state.params, candidates, settings.probe_episodes,
-            seed=seed * 100000 + 701)
+        probe = {} if uniform_only else runtime.evaluate(
+            state.params, candidates, settings.probe_episodes, seed=seed * 100000 + 701)
         micro_probe = {}
         if settings.micro_probe_updates:
             for candidate_index, name in enumerate(candidates):
@@ -417,8 +481,7 @@ def run_suite(
                     trial_state.params, list(bank.old) + list(bank.evaluation),
                     settings.eval_episodes, seed=seed * 100000 + 901)
         _save_snapshot(folder / "history_state.pkl", state, cl_state, global_update,
-                       {"history": history, "seed": seed, "method": settings.method,
-                        "bank": str(bank.manifest_path)})
+                       snapshot_metadata)
         _write_json(folder / "history.json", {
             "history": history, "before": before, "probe": probe,
             "micro_probe_after": micro_probe,
@@ -452,6 +515,12 @@ def run_suite(
                         settings.eval_episodes, seed=seed * 100000 + 901)
                     learning_curve.append({"at_update": offset + len(chunk),
                                            "evaluation": checkpoint_eval})
+                    if uniform_only:
+                        update = offset + len(chunk)
+                        _save_snapshot(folder / "uniform_checkpoints" / f"update_{update}.pkl",
+                                       final_state, branch_cl_state, global_update + update,
+                                       {**snapshot_metadata, "pool": pool_name,
+                                        "candidate_updates": update})
             train_metrics = {"mean_episode_return_by_update": training_values}
             after = runtime.evaluate(
                 final_state.params, list(bank.old) + list(bank.evaluation),
@@ -472,7 +541,7 @@ def run_suite(
                 "training_updates": len(schedule),
                 "training_environment_steps": len(schedule) * settings.num_envs * settings.num_steps,
                 "partner_update_counts": exposure_counts(schedule, candidates),
-                "probe_environment_steps": len(candidates) * settings.probe_episodes * settings.num_steps,
+                "probe_environment_steps": len(probe) * settings.probe_episodes * settings.num_steps,
                 "before": before,
                 "after": after,
                 "candidate_after": candidate_after,
@@ -508,6 +577,12 @@ def run_suite(
                     "training": future_metrics,
                 }
             _write_json(folder / f"{branch.name}.json", payload)
+            if uniform_only:
+                retention = summarize_old_partner_retention(
+                    before, learning_curve, after, history, len(schedule))
+                _write_json(folder / "old_partner_retention.json", {
+                    "seed": seed, "pool": pool_name, **retention,
+                })
             print(f"[Suite] 已完成主对照 {branch_index}/{len(branches)}：{branch.name}",
                   flush=True)
         if settings.cost_aware_selectors:

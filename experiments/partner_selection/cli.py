@@ -39,10 +39,13 @@ def build_parser() -> argparse.ArgumentParser:
     screen.add_argument("--eval-episodes", type=int, default=32)
     screen.add_argument("--out", default="results/partner_screening")
 
-    suite = sub.add_parser("suite", help="Train history then run all diagnostic branches")
+    suite = sub.add_parser("suite", help="Run the full diagnostic or just uniform training")
     suite.add_argument("--bank", required=True)
     suite.add_argument("--pool", required=True)
     suite.add_argument("--history", help="Comma-separated permutation of old partner IDs")
+    suite.add_argument("--uniform-only", action="store_true", help="Run only the uniform branch")
+    suite.add_argument("--history-checkpoint", type=Path,
+                       help="Reuse a trusted history_state.pkl and its companion run_config.json")
     suite.add_argument("--seed", type=int, required=True)
     suite.add_argument("--out", default="results/partner_selection")
     suite.add_argument("--method", choices=("ft", "ewc", "er_ace"), default="ft")
@@ -149,7 +152,9 @@ def main(argv: list[str] | None = None) -> None:
         )
         history = args.history.split(",") if args.history else list(bank.old)
         if args.command == "suite":
-            folder = run_suite(bank, args.pool, history, settings, args.seed, args.out)
+            folder = run_suite(bank, args.pool, history, settings, args.seed, args.out,
+                               uniform_only=args.uniform_only,
+                               history_checkpoint=args.history_checkpoint)
         else:
             folder = run_sequence(bank, args.pools.split(","), history, settings,
                                   args.seed, args.selector, args.out)

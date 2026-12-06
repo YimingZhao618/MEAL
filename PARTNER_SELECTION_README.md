@@ -7,6 +7,7 @@
 | 实验 | 入口 | 产物 |
 | --- | --- | --- |
 | 同一旧经历后的第一批 11 条等预算分支 | `suite` | 4 个单选、6 个双选、1 个均匀训练；每组的 E 与 A/B/C 回测、短测和训练曲线 |
+| 换候选池复测均匀轮练 | `suite --uniform-only` | 均匀组的训练曲线、旧队友逐位遗忘记录和训练检查点 |
 | 不同旧经历 | `suite --history ...` | 在相同旧队友集合中改变到来顺序后，重复 11 条分支 |
 | 已有持续学习方法 | `suite --method ft/ewc/er_ace` | 普通微调、Online EWC、经验回放类 ER-ACE 的同预算比较 |
 | 当前回报能否预测训练价值 | `analyse` | 短测均值、UPD 式回报方差选中的单选/双选，与事后最佳、均匀组比较 |
@@ -60,6 +61,22 @@ python -m experiments.partner_selection.cli suite \
 `make-bank` 只做**固定划分**，不会判定某位队友的策略质量。先人工或通过预实验筛查候选可用性，再冻结清单。默认更新步数用于验证流程；正式训练预算须在预实验中确定并固定。`budget-updates` 必须能被 4 整除；如果设置 `block-updates`，还须能被 `4 × block-updates` 整除。
 
 `suite` 现在会在旧经历、11 条主对照及可选训练分支中打印已完成的更新步、累计环境步、已用与预计剩余小时，以及 `CUDA_VISIBLE_DEVICES` 指定的物理 GPU 利用率和显存占用。默认每 10 次更新报告一次，并在每段的第 1 次及最后 1 次更新报告；可用 `--progress-every-updates 5` 调整。相同记录写入结果目录的 `progress.jsonl`。预计时间按截至当前的全部用时和已完成更新估算，因此包含已经发生的编译与评测开销；初期样本少时仍会波动。GPU 利用率是**瞬时采样**，显存是该物理 GPU 的**总占用**，可能含其他进程；已经启动的 Python 进程不会加载后来更新的代码。
+
+### 换池复测均匀轮练
+
+准备一份新的队友清单，沿用原来的地图、A/B/C 和 E，在新候选池中登记四份同架构冻结策略。原清单和旧运行目录用于核对检查点来源。下面以 seed 0 为例，`HISTORY_CHECKPOINT` 指向该种子自己保存的 `history_state.pkl`。
+
+```bash
+python -u -m experiments.partner_selection.cli suite \
+  --bank configs/partner_bank_pool1.json --pool pool1 --seed 0 \
+  --uniform-only --history-checkpoint "$HISTORY_CHECKPOINT" \
+  --method ewc --num-envs 32 --num-steps 400 \
+  --old-stage-updates 7812 --budget-updates 3904 \
+  --eval-episodes 32 --eval-interval-updates 800 --progress-every-updates 100 \
+  --out results/partner_selection_uniform_pool1
+```
+
+`--history-checkpoint` 读取本工程生成的可信快照及同目录的 `run_config.json`，恢复参数、优化器和持续学习状态，并沿用旧阶段的更新步计数。省略该参数时，从头训练 A→B→C。每位新候选分到 976 次更新。`uniform.json` 保存训练与逐次评测，`old_partner_retention.json` 保存每位旧队友相对于训练前的掉分、首次少送至少 0.5 汤和 1 汤的更新点，以及从首次触发到终点的恢复量。恢复量为负表示继续退步。`uniform_checkpoints/` 保存回测点的完整训练状态。
 
 首批 11 条分支比较相同的**正式训练预算**。开启 `--cost-aware-selectors` 后，短测选择组从相同的总交互额度里扣掉探测成本，剩余训练更新步向下取整到可均分的数量；因此选择组的实际总交互步不会超过均匀组，结果文件会分别记录两项成本。
 
