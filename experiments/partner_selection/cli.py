@@ -65,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
     suite.add_argument("--micro-probe-updates", type=int, default=0)
     suite.add_argument("--progress-every-updates", type=int, default=10)
 
+    compare = sub.add_parser("compare-uniform", help="Compare original and new pools at matched seeds")
+    compare.add_argument("--pair", nargs=2, action="append", required=True,
+                         metavar=("OLD_RUN", "NEW_RUN"), help="Repeat once for each matched seed")
+    compare.add_argument("--out", type=Path, required=True)
+
     sequence = sub.add_parser("sequence", help="Continue selection over multiple disjoint pools")
     sequence.add_argument("--bank", required=True)
     sequence.add_argument("--pools", required=True, help="Comma-separated ordered pool names")
@@ -107,6 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
+    if args.command == "compare-uniform":
+        from .uniform_report import compare_uniform_runs
+
+        compare_uniform_runs(args.pair, args.out)
+        print(f"Saved comparison to {args.out}")
+        return
     if args.command == "make-bank":
         bank = make_bank(
             args.sources, args.out, args.layout, args.old_count,

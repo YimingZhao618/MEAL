@@ -78,6 +78,13 @@ python -u -m experiments.partner_selection.cli suite \
 
 `--history-checkpoint` 读取本工程生成的可信快照及同目录的 `run_config.json`，恢复参数、优化器和持续学习状态，并沿用旧阶段的更新步计数。省略该参数时，从头训练 A→B→C。每位新候选分到 976 次更新。`uniform.json` 保存训练与逐次评测，`old_partner_retention.json` 保存每位旧队友相对于训练前的掉分、首次少送至少 0.5 汤和 1 汤的更新点，以及从首次触发到终点的恢复量。恢复量为负表示继续退步。`uniform_checkpoints/` 保存回测点的完整训练状态。
 
+新增的均匀组会在训练前记录候选编号、权重来源和轮换顺序，并按终点评测的种子与局数回测每位候选。已跑完的旧结果可直接用原检查点补测。下一条命令生成逐种子并排对照，包含 A/B/C 曲线、两池各四位候选的训练前后成绩与变化，以及 E1/E2 的终点成绩。每个 `--pair` 依次填写该种子的旧池、新池结果目录，可重复添加其他种子。
+
+```bash
+JAX_PLATFORMS=cpu python -u -m experiments.partner_selection.cli compare-uniform \
+  --pair "$OLD_RUN" "$NEW_RUN" --out results/partner_selection_uniform_pool1/paired.md
+```
+
 首批 11 条分支比较相同的**正式训练预算**。开启 `--cost-aware-selectors` 后，短测选择组从相同的总交互额度里扣掉探测成本，剩余训练更新步向下取整到可均分的数量；因此选择组的实际总交互步不会超过均匀组，结果文件会分别记录两项成本。
 
 正式分支默认每 4 次更新回测一次旧队友与未见队友 E，同时在分支末评测所有候选训练队友。若开启共同后续队友 F，还会在学习 F 前后分别测与 F、旧队友和 E 的成绩。分析程序按配置标识分组；改变预算、短测局数或伙伴清单后不会把结果误合并。独立确认中出现任何旧能力保留失败，都单独报告，不能筛掉失败种子后宣称收益得到确认。

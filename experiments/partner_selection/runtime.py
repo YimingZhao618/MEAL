@@ -423,6 +423,8 @@ def run_suite(
         "history": history, "seed": seed, "experiment_id": experiment_id,
         "uniform_only": uniform_only,
         "history_checkpoint": str(history_checkpoint) if history_checkpoint else None,
+        "candidate_sources": {name: bank.partners[name] for name in candidates},
+        "uniform_rotation_order": [candidates[i] for i in dict.fromkeys(schedules["uniform"])],
     })
     pending_history = [] if history_checkpoint else history
     total_updates = (len(pending_history) * settings.old_stage_updates
@@ -462,6 +464,9 @@ def run_suite(
         before = runtime.evaluate(
             state.params, list(bank.old) + list(bank.evaluation),
             settings.eval_episodes, seed=seed * 100000 + 601)
+        candidate_before = (runtime.evaluate(
+            state.params, candidates, settings.eval_episodes, seed=seed * 100000 + 951)
+            if uniform_only else None)
         probe = {} if uniform_only else runtime.evaluate(
             state.params, candidates, settings.probe_episodes, seed=seed * 100000 + 701)
         micro_probe = {}
@@ -484,6 +489,7 @@ def run_suite(
                        snapshot_metadata)
         _write_json(folder / "history.json", {
             "history": history, "before": before, "probe": probe,
+            "candidate_before": candidate_before,
             "micro_probe_after": micro_probe,
             "history_training": history_metrics,
         })
@@ -552,6 +558,8 @@ def run_suite(
                 "training": train_metrics,
                 "learning_curve": learning_curve,
             }
+            if candidate_before is not None:
+                payload["candidate_before"] = candidate_before
             if settings.future_updates:
                 future_name = bank.future[0]
                 future_eval_names = list(bank.old) + list(bank.evaluation) + [future_name]
